@@ -24,7 +24,7 @@ Usage:
   cook dev            Build + live-reload dev server
   cook dev --port N   Dev server on a custom port (default: 3000)
   cook check-layouts  Check src/layouts and src/includes against the layout format
-  cook notes          Notes archive: cook notes import-twitter <export folder>
+  cook notes          Notes archive: import-twitter <export folder>, sync
   cook --help         Show this help
   cook --version      Show version
 `);
@@ -78,11 +78,27 @@ switch (command) {
 
   case 'notes': {
     const [sub, dir] = args;
+    if (sub === 'sync') {
+      try {
+        const { syncNotes } = await import('../scripts/social/notes/bluesky.js');
+        const results = await syncNotes(process.cwd());
+        if (results.length === 0) console.log('No Bluesky account is marked "archive": true in config/social.json; nothing to sync.');
+        for (const r of results) {
+          const who = r.handle ? `${r.handle}: ` : '';
+          if (!r.skipped) console.log(`${who}${r.added} added, ${r.updated} updated, ${r.removed} removed`);
+          if (r.warning) console.log(`${who}${r.warning}`);
+        }
+      } catch (err) {
+        console.log(`Notes sync skipped: ${err.message}`);
+      }
+      break;
+    }
     if (sub !== 'import-twitter') {
       console.log(`
 Usage:
 
   cook notes import-twitter <export folder>  Add your Twitter export's posts to data/notes
+  cook notes sync                            Keep your archived Bluesky posts up to date
 `);
       process.exit(sub === undefined ? 0 : 1);
     }

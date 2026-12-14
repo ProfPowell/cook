@@ -99,6 +99,17 @@ test('normalizeAccounts drops a non-did did silently', () => {
   assert.equal('did' in r.all[1], false);
 });
 
+test('normalizeAccounts keeps archive: true on a Bluesky account only', () => {
+  const r = normalizeAccounts({ accounts: [
+    { service: 'bluesky', handle: 'a.bsky.social', did: 'did:plc:1', archive: true },
+    { service: 'bluesky', handle: 'b.bsky.social', archive: 'yes' },
+    { service: 'github', handle: 'x', archive: true },
+  ] });
+  assert.equal(r.all[0].archive, true);
+  assert.equal('archive' in r.all[1], false);
+  assert.equal('archive' in r.all[2], false);
+});
+
 test('normalizeAccounts hidden goes in all but not visible', () => {
   const r = normalizeAccounts({ accounts: [{ service: 'github', handle: 'a', hidden: true }, { service: 'github', handle: 'b' }] });
   assert.equal(r.all.length, 2);

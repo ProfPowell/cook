@@ -152,6 +152,7 @@ export function normalizeAccounts(raw) {
       hidden,
     };
     if (svc.id === 'bluesky' && typeof entry.did === 'string' && entry.did.startsWith('did:')) account.did = entry.did;
+    if (svc.id === 'bluesky' && entry.archive === true) account.archive = true;
     all.push(account);
   });
 

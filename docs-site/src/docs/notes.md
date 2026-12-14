@@ -1,0 +1,59 @@
+---
+title: Notes Archive
+description: Keep your own Twitter and Bluesky posts on your site as data files, with a one-time Twitter import and a Bluesky sync
+section: Advanced
+---
+
+# Notes Archive
+
+The notes archive keeps your own posts from Twitter and Bluesky on your site, so they outlive the services. Each post is a note, stored as data in `data/notes/<year>.json`. Cook keeps the data; your site decides how to show it, for example one page per year.
+
+Only your own posts are notes. Retweets, reposts and replies to other people are left out. Replies to yourself (your own threads) are kept.
+
+## The data
+
+Each year file looks like `{ "notes": [ ... ] }`, newest first, pretty-printed so a change is a small diff. A note has an `id` (`twitter:<tweet id>` or `bluesky:<at:// uri>`), a `service`, an ISO `date`, the `text` with links expanded, `links`, `tags`, the `url` of the original post, and `media`. The year comes from the date in UTC.
+
+Cook never copies media files. A Twitter note records the export's file name; a Bluesky note records the image's CID and its CDN address, with the alt text.
+
+Read the data from code with `import { readNotes } from 'cook-ssg/notes'`.
+
+## Import your Twitter archive
+
+Download your archive from Twitter, unzip it, and run this once in your site folder:
+
+<code-block language="bash" label="Terminal">cook notes import-twitter path/to/twitter-archive</code-block>
+
+Cook reads `data/tweets.js` and `data/account.js` from the export and adds your posts to `data/notes`. It prints how many it added for each year, and lists anything it could not read. Run it again and nothing changes, because notes are matched by `id`. The export itself is only read.
+
+## Keep your Bluesky posts
+
+Mark the account in `config/social.json` with `"archive": true`. The account needs its `did`, so a change of handle never loses your posts:
+
+<code-block language="json" label="config/social.json">{
+  "accounts": [
+    { "service": "bluesky", "handle": "you.bsky.social", "did": "did:plc:abc123", "archive": true }
+  ]
+}</code-block>
+
+Then run:
+
+<code-block language="bash" label="Terminal">cook notes sync</code-block>
+
+The first run reads your whole history, 100 posts at a time, and adds every post of yours. Later runs add new posts and update the text of ones you edited. Links in a post become their full addresses, mentions link to the profile, and hashtags go in `tags`. Twitter notes are never touched. Cook only reads from Bluesky; it never posts anything.
+
+`cook build` and `cook dev` do not sync on their own. Run `cook notes sync` before a build, or from your own build script.
+
+## When a post is removed
+
+A post you delete on Bluesky is removed from the archive only when Cook is sure it read your whole history:
+
+- Every page must have been read without a timeout, error or bad answer, and within 50 pages.
+- No more than 10 notes are removed in one run. A bigger drop, including an empty answer, counts as a failed read and removes nothing.
+- A note from a different Bluesky account is never removed by this account's sync.
+
+When a read fails or looks wrong, Cook keeps the archive as it was (posts added before the failure are kept), prints a warning, and exits normally, so a build is never failed by a sync.
+
+## Offline
+
+Set `COOK_OFFLINE=1` and `cook notes sync` makes no requests. It prints one note and leaves the archive alone.

@@ -88,3 +88,29 @@ test('mergeNotes replaces by id, keeps the rest, newest first', () => {
   assert.deepEqual(out.map((n) => n.id), ['3', '2', '1']);
   assert.equal(out[2].text, 'new');
 });
+
+test('writeNotes deletes a year file whose year has no notes left, and only year files', () => {
+  const dir = tmp();
+  try {
+    writeNotes(dir, [note('1', '2021-05-01T00:00:00.000Z'), note('2', '2022-05-01T00:00:00.000Z')]);
+    writeFileSync(join(dir, 'data/notes/readme.json'), '{}');
+    writeFileSync(join(dir, 'data/notes/2022.json.bak'), 'x');
+    writeNotes(dir, [note('2', '2022-05-01T00:00:00.000Z')]);
+    assert.throws(() => statSync(join(dir, 'data/notes/2021.json')));
+    assert.ok(statSync(join(dir, 'data/notes/2022.json')));
+    assert.ok(statSync(join(dir, 'data/notes/readme.json')));
+    assert.ok(statSync(join(dir, 'data/notes/2022.json.bak')));
+    assert.deepEqual(readNotes(dir).map((n) => n.id), ['2']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('writeNotes throws, naming the note, for an invalid date, and writes nothing', () => {
+  const dir = tmp();
+  try {
+    assert.throws(
+      () => writeNotes(dir, [note('ok', '2021-05-01T00:00:00.000Z'), note('bad-1', 'not a date')]),
+      /bad-1/,
+    );
+    assert.throws(() => statSync(join(dir, 'data/notes/2021.json')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

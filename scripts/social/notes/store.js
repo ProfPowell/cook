@@ -4,7 +4,7 @@
  * each `{ "notes": [Note, ...] }`, newest first. Node only.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 const YEAR_FILE = /^(\d{4})\.json$/;
@@ -49,12 +49,16 @@ export function readNotes(rootDir) {
 
 /**
  * Group by year and write each year file, only when its content changes.
- * Removes nothing else.
+ * A year file whose year has no notes left is deleted; nothing else is removed.
+ * Throws, naming the note, for a note whose date is not a valid date.
  * @returns {{written: string[]}} paths of the files written
  */
 export function writeNotes(rootDir, notes) {
   const years = new Map();
   for (const note of notes) {
+    if (Number.isNaN(Date.parse(note && note.date))) {
+      throw new Error(`Note ${note && note.id} has no valid date: ${JSON.stringify(note && note.date)}`);
+    }
     const year = noteYear(note);
     if (!years.has(year)) years.set(year, []);
     years.get(year).push(note);
@@ -69,6 +73,10 @@ export function writeNotes(rootDir, notes) {
     if (current === body) continue;
     writeFileSync(file, body);
     written.push(file);
+  }
+  for (const name of readdirSync(notesDir(rootDir))) {
+    const m = YEAR_FILE.exec(name);
+    if (m && !years.has(m[1])) rmSync(join(notesDir(rootDir), name));
   }
   return { written };
 }
