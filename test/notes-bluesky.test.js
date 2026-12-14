@@ -354,3 +354,57 @@ test('cli: notes sync with a failed read exits 0, prints the warning, leaves dat
     assert.equal(readFileSync(file, 'utf8'), before);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---- link cards, GIFs, quoted posts ----
+const ext = (u, title = 'A title') => ({ $type: 'app.bsky.embed.external#view', external: { uri: u, title, description: 'd', thumb: 'https://t/x.jpg' } });
+const quote = (did, k) => ({ $type: 'app.bsky.embed.record#view', record: { $type: 'app.bsky.embed.record#viewRecord', uri: `at://${did}/app.bsky.feed.post/${k}` } });
+const withEmbed = (embed, text = 'look') => blueskyEntryToNote(entry('x1', text, { post: { embed } }), DID);
+
+test('entry: an external link card keeps its link and puts the URL in the text', () => {
+  const n = withEmbed(ext('https://example.com/a', 'Example'));
+  assert.deepEqual(n.links, [{ url: 'https://example.com/a', text: 'Example' }]);
+  assert.equal(n.text, 'look\nhttps://example.com/a');
+  assert.deepEqual(n.media, []);
+});
+
+test('entry: a link card whose URL is already in the text is not appended twice or linked twice', () => {
+  const full = 'https://example.com/a';
+  const n = blueskyEntryToNote(entry('x2', 'see example.com/a', {
+    post: { embed: ext(full) },
+    record: { facets: [{ index: { byteStart: 4, byteEnd: 17 }, features: [{ $type: 'app.bsky.richtext.facet#link', uri: full }] }] },
+  }), DID);
+  assert.equal(n.text, `see ${full}`);
+  assert.equal(n.links.length, 1);
+});
+
+test('entry: a GIF host link card also records a gif media item', () => {
+  const n = withEmbed(ext('https://media.tenor.com/abc/cat.gif', 'cat'));
+  assert.deepEqual(n.media, [{ kind: 'gif', cid: '', url: 'https://media.tenor.com/abc/cat.gif', alt: 'cat', file: '' }]);
+  assert.ok(n.text.includes('https://media.tenor.com/abc/cat.gif'));
+  assert.equal(withEmbed(ext('https://example.com/x.gif')).media.length, 0);
+});
+
+test('entry: a quoted post becomes a link to it', () => {
+  const n = withEmbed(quote('did:plc:q', 'k9'));
+  assert.deepEqual(n.links, [{ url: 'https://bsky.app/profile/did:plc:q/post/k9', text: 'quoted post' }]);
+  assert.equal(n.text, 'look\nhttps://bsky.app/profile/did:plc:q/post/k9');
+});
+
+test('entry: recordWithMedia keeps an external link card and a quote', () => {
+  const rwm = (media) => ({ $type: 'app.bsky.embed.recordWithMedia#view', media, record: { record: { uri: `at://did:plc:q/app.bsky.feed.post/k8` } } });
+  const a = withEmbed(rwm(ext('https://giphy.com/g.gif', 'g')));
+  assert.deepEqual(a.links.map((l) => l.url), ['https://giphy.com/g.gif', 'https://bsky.app/profile/did:plc:q/post/k8']);
+  assert.equal(a.media[0].kind, 'gif');
+  const imgs = withEmbed(rwm({ $type: 'app.bsky.embed.images#view', images: [{ fullsize: 'https://i/1.jpg', alt: 'a' }] }));
+  assert.deepEqual(imgs.links.map((l) => l.url), ['https://bsky.app/profile/did:plc:q/post/k8']);
+  assert.equal(imgs.media[0].kind, 'photo');
+});
+
+test('sync: link cards and quotes are stable on a second identical sync', async () => {
+  const dir = site();
+  const f = () => pagesFetch([feed(entry('x3', 'hi', { post: { embed: ext('https://example.com/z') } }), entry('x4', 'q', { post: { embed: quote('did:plc:q', 'k1') } }))]);
+  const first = await syncBluesky(dir, account, { fetch: f() });
+  assert.equal(first.added, 2);
+  const second = await syncBluesky(dir, account, { fetch: f() });
+  assert.deepEqual([second.added, second.updated, second.removed], [0, 0, 0]);
+});

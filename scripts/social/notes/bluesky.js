@@ -74,6 +74,31 @@ function mediaOf(post) {
   return media;
 }
 
+const GIF_HOSTS = new Set(['media.tenor.com', 'tenor.com', 'klipy.com', 'static.klipy.com', 'media.giphy.com', 'giphy.com']);
+const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
+
+/** Link cards, GIFs and quoted posts from the post view embed. */
+function embedLinksOf(post) {
+  const view = post.embed || {};
+  const pieces = view.$type === 'app.bsky.embed.recordWithMedia#view' ? [view.media || {}, view.record || {}] : [view];
+  const links = [];
+  const media = [];
+  for (const v of pieces) {
+    if (v.$type === 'app.bsky.embed.external#view' && v.external && str(v.external.uri)) {
+      const { uri, title } = v.external;
+      links.push({ url: uri, text: str(title) || uri });
+      if (GIF_HOSTS.has(hostOf(uri))) media.push({ kind: 'gif', cid: '', url: uri, alt: str(title), file: '' });
+    } else {
+      // a quote: `.record.uri` (record#view) or `.record.record.uri` (recordWithMedia#view)
+      const r = v.record || {};
+      const quoted = str(r.uri) || str(r.record && r.record.uri);
+      const m = /^at:\/\/(did:[^/]+)\/app\.bsky\.feed\.post\/([^/]+)$/.exec(quoted);
+      if (m) links.push({ url: `https://bsky.app/profile/${m[1]}/post/${m[2]}`, text: 'quoted post' });
+    }
+  }
+  return { links, media };
+}
+
 /**
  * Turn one `getAuthorFeed` entry into a note.
  * @param {object} entry
@@ -96,7 +121,14 @@ export function blueskyEntryToNote(entry, did) {
   if (Number.isNaN(ms)) return null;
   const rkey = post.uri.split('/').pop();
   if (!rkey) return null;
-  const { text, links, tags } = applyFacets(str(rec.text), rec.facets);
+  const applied = applyFacets(str(rec.text), rec.facets);
+  const { tags, links } = applied;
+  let { text } = applied;
+  const embedded = embedLinksOf(post);
+  for (const l of embedded.links) {
+    if (!links.some((x) => x.url === l.url)) links.push(l);
+    if (!text.includes(l.url)) text += (text ? '\n' : '') + l.url;
+  }
   return {
     id: `bluesky:${post.uri}`,
     service: 'bluesky',
@@ -105,7 +137,7 @@ export function blueskyEntryToNote(entry, did) {
     links,
     tags,
     url: `https://bsky.app/profile/${did}/post/${rkey}`,
-    media: mediaOf(post),
+    media: [...mediaOf(post), ...embedded.media],
   };
 }
 
