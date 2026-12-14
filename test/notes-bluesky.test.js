@@ -328,3 +328,29 @@ test('cli: notes sync offline exits 0 with a note and writes nothing', () => {
     assert.throws(() => statSync(join(dir, 'data')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('sync: exactly maxRemovals missing from a complete read are all removed', async () => {
+  const gone = Array.from({ length: 10 }, (_, i) => bskyNote(`g${i}`));
+  const dir = site([bskyNote('a'), ...gone]);
+  try {
+    const r = await syncBluesky(dir, account, { fetch: pagesFetch([feed(entry('a', 'x'))]) });
+    assert.equal(r.removed, 10);
+    assert.equal(r.complete, true);
+    assert.equal(r.warning, null);
+    assert.deepEqual(ids(dir), ['bluesky:' + uri('a')]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cli: notes sync with a failed read exits 0, prints the warning, leaves data/notes alone', () => {
+  const dir = site([bskyNote('keep')]);
+  const preload = join(dir, 'preload-fail.mjs');
+  try {
+    writeFileSync(preload, "globalThis.fetch = async () => { throw new Error('network down'); };\n");
+    const file = join(dir, 'data/notes/2024.json');
+    const before = readFileSync(file, 'utf8');
+    const r = spawnSync(process.execPath, ['--import', preload, cli, 'notes', 'sync'], { cwd: dir, encoding: 'utf8', env: { ...process.env, COOK_OFFLINE: '' } });
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /network down/);
+    assert.equal(readFileSync(file, 'utf8'), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
