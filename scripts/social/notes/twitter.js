@@ -67,6 +67,7 @@ export function tweetToNote(tweet, { accountId, username }) {
   for (const u of tweet.entities?.urls || []) {
     if (!u.url || !u.expanded_url) continue;
     text = text.split(u.url).join(u.expanded_url);
+    if (links.some((l) => l.url === u.expanded_url)) continue;
     links.push({ url: u.expanded_url, text: u.display_url || u.expanded_url });
   }
   const media = [];

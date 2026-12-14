@@ -20,13 +20,14 @@ const note = (id) => tweetToNote(byId(id), owner);
 test('readTwitterExport reads account and tweets', () => {
   assert.equal(exp.accountId, '111');
   assert.equal(exp.username, 'tester');
-  assert.equal(exp.tweets.length, 11);
+  assert.equal(exp.tweets.length, 13);
 });
 
 test('retweets and replies to others are not notes; thread replies are', () => {
   assert.equal(note('1002'), null);
   assert.equal(note('1003'), null);
   assert.equal(note('1004').id, 'twitter:1004');
+  assert.equal(note('1004').text, '@tester and another thing on that.');
 });
 
 test('own post has id, url, service, ISO date', () => {
@@ -40,6 +41,15 @@ test('own post has id, url, service, ISO date', () => {
 
 test('entities are decoded once', () => {
   assert.equal(note('1006').text, 'Use <b> & <i> for Q&A \u{1F600}');
+});
+
+test('double-escaped entities are decoded exactly once', () => {
+  assert.equal(note('1011').text, 'Escaped twice &lt;b&gt; &amp;');
+});
+
+test('a link repeated in entities is listed once', () => {
+  assert.deepEqual(note('1012').links, [{ url: 'https://example.com/dup', text: 'example.com/dup' }]);
+  assert.equal(note('1012').text, 'Twice https://example.com/dup https://example.com/dup');
 });
 
 test('text links are expanded and listed; unexpanded stay; quote link kept', () => {
@@ -68,8 +78,8 @@ test('a tweet without an id is not a note', () => {
 test('importTwitter writes year files, reports counts and skips; second run changes nothing', () => {
   const root = tmp();
   const first = importTwitter(root, fixture);
-  assert.deepEqual(first.added, { 2018: 8 });
-  assert.equal(first.total, 8);
+  assert.deepEqual(first.added, { 2018: 10 });
+  assert.equal(first.total, 10);
   assert.equal(first.skipped.length, 1);
   assert.match(first.skipped[0].why, /id/);
   const file = join(root, 'data', 'notes', '2018.json');
@@ -77,7 +87,7 @@ test('importTwitter writes year files, reports counts and skips; second run chan
   const body = readFileSync(file, 'utf8');
   const second = importTwitter(root, fixture);
   assert.deepEqual(second.added, {});
-  assert.equal(second.total, 8);
+  assert.equal(second.total, 10);
   assert.equal(readFileSync(file, 'utf8'), body);
   assert.equal(statSync(file).mtimeMs, mtime);
   assert.deepEqual(readdirSync(join(root, 'data', 'notes')), ['2018.json']);
@@ -87,7 +97,7 @@ test('cook notes import-twitter prints counts and exits 0', () => {
   const root = tmp();
   const r = spawnSync('node', [cli, 'notes', 'import-twitter', fixture], { cwd: root, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /2018: 8/);
+  assert.match(r.stdout, /2018: 10/);
 });
 
 test('cook notes import-twitter with a missing dir exits 1', () => {
