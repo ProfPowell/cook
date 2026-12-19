@@ -85,7 +85,10 @@ switch (command) {
         if (results.length === 0) console.log('No Bluesky account is marked "archive": true in config/social.json; nothing to sync.');
         for (const r of results) {
           const who = r.handle ? `${r.handle}: ` : '';
-          if (!r.skipped) console.log(`${who}${r.added} added, ${r.updated} updated, ${r.removed} removed`);
+          if (!r.skipped || typeof r.skipped === 'number') {
+            const sentNote = r.skipped > 0 ? `, ${r.skipped} skipped (sent from your site)` : '';
+            console.log(`${who}${r.added} added, ${r.updated} updated, ${r.removed} removed${sentNote}`);
+          }
           if (r.warning) console.log(`${who}${r.warning}`);
         }
       } catch (err) {

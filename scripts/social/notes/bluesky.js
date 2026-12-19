@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeAccounts } from '../accounts.js';
 import { readNotes, writeNotes, mergeNotes } from './store.js';
+import { readSyndicatedUris } from './syndication.js';
 
 const FEED = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed';
 const REPOST = 'app.bsky.feed.defs#reasonRepost';
@@ -174,15 +175,18 @@ async function getJson(url, { fetch: doFetch, timeoutMs }) {
 
 /**
  * Read the account's history and merge it into data/notes.
- * @returns {Promise<{added: number, updated: number, removed: number, complete: boolean, warning: string | null}>}
+ * @returns {Promise<{added: number, updated: number, removed: number, skipped: number, replaced: number, complete: boolean, warning: string | null}>}
  */
 export async function syncBluesky(rootDir, account, { fetch: doFetch = globalThis.fetch, maxPages = 50, maxRemovals = 10, timeoutMs = 5000 } = {}) {
-  const result = { added: 0, updated: 0, removed: 0, complete: false, warning: null };
+  const result = { added: 0, updated: 0, removed: 0, skipped: 0, replaced: 0, complete: false, warning: null };
   const did = account && account.did;
   if (!did) {
     result.warning = `Bluesky account ${account && account.handle} needs a "did" in config/social.json to be archived`;
     return result;
   }
+
+  // posts the site sent itself: read first, so a broken file stops the sync before any write
+  const sent = readSyndicatedUris(rootDir);
 
   const fetched = new Map();
   let complete = false;
@@ -204,7 +208,9 @@ export async function syncBluesky(rootDir, account, { fetch: doFetch = globalThi
     if (page === 1 && body.feed.length === 0) firstPageEmpty = true;
     for (const e of body.feed) {
       const note = blueskyEntryToNote(e, did);
-      if (note) fetched.set(note.id, note);
+      if (!note) continue;
+      if (sent.has(note.id.slice('bluesky:'.length))) result.skipped++;
+      else fetched.set(note.id, note);
     }
     const next = str(body.cursor);
     if (!next) { complete = true; break; }
@@ -215,7 +221,9 @@ export async function syncBluesky(rootDir, account, { fetch: doFetch = globalThi
   }
 
   const existing = readNotes(rootDir);
-  const mine = existing.filter((n) => n.service === 'bluesky' && didOfUri(n.id.slice('bluesky:'.length)) === did);
+  // archived notes the site sent are replaced, not "missing": outside the removal limit
+  const replacedIds = new Set(existing.filter((n) => n.service === 'bluesky' && sent.has(n.id.slice('bluesky:'.length))).map((n) => n.id));
+  const mine = existing.filter((n) => n.service === 'bluesky' && didOfUri(n.id.slice('bluesky:'.length)) === did && !replacedIds.has(n.id));
   let missing = [];
   if (complete) {
     missing = mine.filter((n) => !fetched.has(n.id));
@@ -235,10 +243,11 @@ export async function syncBluesky(rootDir, account, { fetch: doFetch = globalThi
     if (!before.has(id)) result.added++;
     else if (before.get(id) !== JSON.stringify(note)) result.updated++;
   }
-  const drop = new Set(missing.map((n) => n.id));
+  const drop = new Set([...missing.map((n) => n.id), ...replacedIds]);
   const merged = mergeNotes(existing, [...fetched.values()]).filter((n) => !drop.has(n.id));
   writeNotes(rootDir, merged);
-  result.removed = drop.size;
+  result.removed = missing.length;
+  result.replaced = replacedIds.size;
   result.complete = complete;
   result.warning = warning;
   return result;
@@ -269,7 +278,7 @@ export async function syncNotes(rootDir, { fetch: doFetch = globalThis.fetch, en
     try {
       r = await syncBluesky(rootDir, account, { fetch: doFetch });
     } catch (err) {
-      r = { added: 0, updated: 0, removed: 0, complete: false, warning: `Notes sync failed for ${account.handle}: ${err.message}` };
+      r = { added: 0, updated: 0, removed: 0, skipped: 0, replaced: 0, complete: false, warning: `Notes sync failed for ${account.handle}: ${err.message}` };
     }
     results.push({ handle: account.handle, ...r });
   }

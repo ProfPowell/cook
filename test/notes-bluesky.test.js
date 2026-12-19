@@ -139,7 +139,7 @@ test('sync: two pages, adds, updates, skips; Twitter untouched; request shape', 
     const thread = entry('t', 'self reply', { record: { reply: { parent: { uri: uri('a') } } }, entry: { reply: { parent: { author: { did: DID } } } } });
     const f = pagesFetch([feed(entry('a', 'new text'), repost), feed(toOther, thread, entry('b', 'fresh'))], log);
     const r = await syncBluesky(dir, account, { fetch: f });
-    assert.deepEqual(r, { added: 2, updated: 1, removed: 0, complete: true, warning: null });
+    assert.deepEqual(r, { added: 2, updated: 1, removed: 0, skipped: 0, replaced: 0, complete: true, warning: null });
     assert.deepEqual(ids(dir).sort(), ['bluesky:' + uri('a'), 'bluesky:' + uri('b'), 'bluesky:' + uri('t'), 'twitter:1'].sort());
     assert.equal(readNotes(dir).find((n) => n.id === 'bluesky:' + uri('a')).text, 'new text');
     assert.equal(log.length, 2);

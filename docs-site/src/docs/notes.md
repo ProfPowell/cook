@@ -52,6 +52,18 @@ The first run reads your whole history, 100 posts at a time, and adds every post
 
 `cook build` and `cook dev` do not sync on their own. Run `cook notes sync` before a build, or from your own build script.
 
+## Posts you send from your site
+
+When your editor posts to Bluesky for you, it lists every post it created in `data/syndication.json`:
+
+<code-block language="json" label="data/syndication.json">{
+  "bluesky": [
+    { "uri": "at://did:plc:abc123/app.bsky.feed.post/3kxyz", "page": "/notes/n-20261219-101500/", "part": 1 }
+  ]
+}</code-block>
+
+`cook notes sync` leaves every listed post out, so a post you sent never shows twice: once as the page on your site and once as a note. If a listed post is already in the archive, the sync removes that note. Those removals do not count toward the limit of 10 below. The command prints how many it left out. A missing file means nothing is listed. A file that is not valid JSON stops the sync before it writes anything.
+
 ## When a post is removed
 
 A post you delete on Bluesky is removed from the archive only when Cook is sure it read your whole history:
