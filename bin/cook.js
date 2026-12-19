@@ -24,7 +24,7 @@ Usage:
   cook dev            Build + live-reload dev server
   cook dev --port N   Dev server on a custom port (default: 3000)
   cook check-layouts  Check src/layouts and src/includes against the layout format
-  cook notes          Notes archive: import-twitter <export folder>, sync
+  cook notes          Notes archive: import-twitter / import-mastodon <export folder>, sync
   cook --help         Show this help
   cook --version      Show version
 `);
@@ -93,22 +93,24 @@ switch (command) {
       }
       break;
     }
-    if (sub !== 'import-twitter') {
+    if (sub !== 'import-twitter' && sub !== 'import-mastodon') {
       console.log(`
 Usage:
 
-  cook notes import-twitter <export folder>  Add your Twitter export's posts to data/notes
-  cook notes sync                            Keep your archived Bluesky posts up to date
+  cook notes import-twitter <export folder>   Add your Twitter export's posts to data/notes
+  cook notes import-mastodon <export folder>  Add your Mastodon export's posts to data/notes
+  cook notes sync                             Keep your archived Bluesky posts up to date
 `);
       process.exit(sub === undefined ? 0 : 1);
     }
     if (!dir) {
-      console.error('Usage: cook notes import-twitter <export folder>');
+      console.error(`Usage: cook notes ${sub} <export folder>`);
       process.exit(1);
     }
     try {
-      const { importTwitter } = await import('../scripts/social/notes/twitter.js');
-      const { added, total, skipped } = importTwitter(process.cwd(), path.resolve(dir));
+      const { added, total, skipped } = sub === 'import-mastodon'
+        ? (await import('../scripts/social/notes/mastodon.js')).importMastodon(process.cwd(), path.resolve(dir))
+        : (await import('../scripts/social/notes/twitter.js')).importTwitter(process.cwd(), path.resolve(dir));
       const years = Object.keys(added).sort();
       for (const year of years) console.log(`${year}: ${added[year]} added`);
       if (years.length === 0) console.log('Nothing new to add.');

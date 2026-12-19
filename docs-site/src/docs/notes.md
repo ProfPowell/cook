@@ -1,20 +1,20 @@
 ---
 title: Notes Archive
-description: Keep your own Twitter and Bluesky posts on your site as data files, with a one-time Twitter import and a Bluesky sync
+description: Keep your own Twitter, Mastodon and Bluesky posts on your site as data files, with one-time Twitter and Mastodon imports and a Bluesky sync
 section: Advanced
 ---
 
 # Notes Archive
 
-The notes archive keeps your own posts from Twitter and Bluesky on your site, so they outlive the services. Each post is a note, stored as data in `data/notes/<year>.json`. Cook keeps the data; your site decides how to show it, for example one page per year.
+The notes archive keeps your own posts from Twitter, Mastodon and Bluesky on your site, so they outlive the services. Each post is a note, stored as data in `data/notes/<year>.json`. Cook keeps the data; your site decides how to show it, for example one page per year.
 
 Only your own posts are notes. Retweets, reposts and replies to other people are left out. Replies to yourself (your own threads) are kept.
 
 ## The data
 
-Each year file looks like `{ "notes": [ ... ] }`, newest first, pretty-printed so a change is a small diff. A note has an `id` (`twitter:<tweet id>` or `bluesky:<at:// uri>`), a `service`, an ISO `date`, the `text` with links expanded, `links`, `tags`, the `url` of the original post, and `media`. The year comes from the date in UTC.
+Each year file looks like `{ "notes": [ ... ] }`, newest first, pretty-printed so a change is a small diff. A note has an `id` (`twitter:<tweet id>`, `mastodon:<status id>` or `bluesky:<at:// uri>`), a `service`, an ISO `date`, the `text` with links expanded, `links`, `tags`, the `url` of the original post, and `media`. The year comes from the date in UTC.
 
-Cook never copies media files. A Twitter note records the export's file name; a Bluesky note records the image's CID and its CDN address, with the alt text.
+Cook never copies media files. A Twitter note records the export's file name; a Mastodon note records the file's path inside the export, with its alt text; a Bluesky note records the image's CID and its CDN address, with the alt text.
 
 Read the data from code with `import { readNotes } from 'cook-ssg/notes'`.
 
@@ -25,6 +25,14 @@ Download your archive from Twitter, unzip it, and run this once in your site fol
 <code-block language="bash" label="Terminal">cook notes import-twitter path/to/twitter-archive</code-block>
 
 Cook reads `data/tweets.js` and `data/account.js` from the export and adds your posts to `data/notes`. It prints how many it added for each year, and lists anything it could not read. Run it again and nothing changes, because notes are matched by `id`. The export itself is only read.
+
+## Import your Mastodon archive
+
+On your Mastodon server, open Preferences, then Import and export, and request your archive. Unzip the download and run this once in your site folder:
+
+<code-block language="bash" label="Terminal">cook notes import-mastodon path/to/mastodon-archive</code-block>
+
+Cook reads `outbox.json` and `actor.json` and adds your own public and unlisted posts, including your replies to your own posts (threads). Boosts, replies to other people, direct messages and followers-only posts stay out. Links are written out in full, mentions link to the profile, hashtags go in `tags`, and a content warning becomes the note's first line. Like the Twitter import, it is safe to run again and only reads the export.
 
 ## Keep your Bluesky posts
 
@@ -40,7 +48,7 @@ Then run:
 
 <code-block language="bash" label="Terminal">cook notes sync</code-block>
 
-The first run reads your whole history, 100 posts at a time, and adds every post of yours. Later runs add new posts and update the text of ones you edited. Links in a post become their full addresses, mentions link to the profile, and hashtags go in `tags`. Twitter notes are never touched. Cook only reads from Bluesky; it never posts anything.
+The first run reads your whole history, 100 posts at a time, and adds every post of yours. Later runs add new posts and update the text of ones you edited. Links in a post become their full addresses, mentions link to the profile, and hashtags go in `tags`. Twitter and Mastodon notes are never touched. Cook only reads from Bluesky; it never posts anything.
 
 `cook build` and `cook dev` do not sync on their own. Run `cook notes sync` before a build, or from your own build script.
 

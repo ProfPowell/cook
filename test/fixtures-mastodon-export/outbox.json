@@ -1,0 +1,38 @@
+{
+  "type": "OrderedCollection",
+  "totalItems": 8,
+  "orderedItems": [
+    { "type": "Create", "object": { "id": "https://social.example/users/me/statuses/101", "type": "Note", "summary": null, "inReplyTo": null,
+      "published": "2023-02-03T04:05:06Z", "url": "https://social.example/@me/101",
+      "to": ["https://www.w3.org/ns/activitystreams#Public"], "cc": ["https://social.example/users/me/followers"],
+      "content": "<p>Hello &amp;lt;b&amp;gt; world &amp; <a href=\"https://www.example.com/a/very/long/path\" target=\"_blank\" rel=\"nofollow noopener\" translate=\"no\"><span class=\"invisible\">https://www.</span><span class=\"ellipsis\">example.com/a/very</span><span class=\"invisible\">/long/path</span></a> <a href=\"https://social.example/tags/CSS\" class=\"mention hashtag\" rel=\"tag\">#<span>CSS</span></a></p><p>Second <span class=\"h-card\" translate=\"no\"><a href=\"https://other.example/@friend\" class=\"u-url mention\">@<span>friend</span></a></span><br>line</p>",
+      "tag": [{ "type": "Hashtag", "href": "https://social.example/tags/css", "name": "#CSS" }],
+      "attachment": [
+        { "type": "Document", "mediaType": "image/jpeg", "url": "/media_attachments/files/1/original/a.jpg", "name": "A photo" },
+        { "type": "Document", "mediaType": "video/mp4", "url": "/media_attachments/files/1/original/b.mp4", "name": null },
+        { "type": "Link", "href": "https://www.example.com/a/very/long/path" }
+      ] } },
+    { "type": "Create", "object": { "id": "https://social.example/users/me/statuses/102", "type": "Note", "summary": null,
+      "inReplyTo": "https://social.example/users/me/statuses/101",
+      "published": "2023-02-03T04:10:00Z", "url": "https://social.example/@me/102",
+      "to": ["https://www.w3.org/ns/activitystreams#Public"], "cc": [], "content": "<p>Thread continues</p>", "tag": [], "attachment": [] } },
+    { "type": "Create", "object": { "id": "https://social.example/users/me/statuses/103", "type": "Note", "summary": null,
+      "inReplyTo": "https://other.example/users/friend/statuses/9",
+      "published": "2023-02-04T00:00:00Z", "url": "https://social.example/@me/103",
+      "to": ["https://www.w3.org/ns/activitystreams#Public"], "cc": [], "content": "<p>A reply to someone else</p>", "tag": [], "attachment": [] } },
+    { "type": "Announce", "object": "https://other.example/users/friend/statuses/10", "published": "2023-02-05T00:00:00Z" },
+    { "type": "Create", "object": { "id": "https://social.example/users/me/statuses/104", "type": "Note", "summary": null, "inReplyTo": null,
+      "published": "2023-02-06T00:00:00Z", "url": "https://social.example/@me/104",
+      "to": ["https://other.example/users/friend"], "cc": [], "content": "<p>A direct message</p>", "tag": [], "attachment": [] } },
+    { "type": "Create", "object": { "id": "https://social.example/users/me/statuses/105", "type": "Note", "summary": null, "inReplyTo": null,
+      "published": "2023-02-07T00:00:00Z", "url": "https://social.example/@me/105",
+      "to": ["https://social.example/users/me/followers"], "cc": [], "content": "<p>Followers only</p>", "tag": [], "attachment": [] } },
+    { "type": "Create", "object": { "id": "https://social.example/users/me/statuses/106", "type": "Note", "summary": "spoilers", "inReplyTo": null,
+      "published": "2024-12-31T23:30:00Z", "url": "https://social.example/@me/106",
+      "to": ["https://social.example/users/me/followers"], "cc": ["https://www.w3.org/ns/activitystreams#Public"],
+      "content": "<p>Unlisted, behind a warning</p>", "tag": [], "attachment": [] } },
+    { "type": "Create", "object": { "id": "https://social.example/users/me/statuses/107", "type": "Note", "summary": null, "inReplyTo": null,
+      "published": "not a date", "url": "https://social.example/@me/107",
+      "to": ["https://www.w3.org/ns/activitystreams#Public"], "cc": [], "content": "<p>Bad date</p>", "tag": [], "attachment": [] } }
+  ]
+}
