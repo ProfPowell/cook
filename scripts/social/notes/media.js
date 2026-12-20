@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { readNotes, writeNotes } from './store.js';
@@ -19,6 +19,15 @@ export const MEDIA_DIR = '.notes-media';
 const FETCH_HOSTS = new Set(['cdn.bsky.app', 'video.bsky.app', 'media.tenor.com', 'static.klipy.com']);
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_BYTES = 100 * 1024 * 1024;
+// ffmpeg's download of a Bluesky video: each read times out like a fetch (microseconds), the
+// output stops at the cap, only https (and the HLS parts it is made of) is opened, and the
+// whole run is killed after ten minutes. A still frame is killed after two.
+const VIDEO_INPUT = ['-rw_timeout', String(FETCH_TIMEOUT_MS * 1000), '-protocol_whitelist', 'https,tls,tcp,hls,crypto,file'];
+const VIDEO_OUTPUT = ['-fs', String(MAX_BYTES)];
+const VIDEO_TIMEOUT_MS = 10 * 60 * 1000;
+const POSTER_TIMEOUT_MS = 2 * 60 * 1000;
+// ISO box files that are photos, not MP4s.
+const IMAGE_BRANDS = new Set(['avif', 'avis', 'heic', 'heix', 'mif1']);
 const MIME = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4' };
 
 /** @returns {string} 'notes/<first 16 hex of the bytes' SHA-256>.<ext>' */
@@ -28,25 +37,33 @@ export function mediaKey(bytes, ext) {
 
 const hash16 = (bytes) => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 
-/** A run of a command: `{code}`, with `code: null` when the command is not installed. */
-function run(cmd, args, { stdout = false } = {}) {
+/**
+ * A run of a command: `{code}`, with `code: null` when the command is not installed.
+ * Past `timeoutMs` the command is killed and resolves `{code: 1, timedOut: true}`.
+ */
+function run(cmd, args, { stdout = false, timeoutMs = 0 } = {}) {
   return new Promise((done) => {
     let out = '';
     let child;
+    let timedOut = false;
     try {
       child = spawn(cmd, args, { stdio: ['ignore', stdout ? 'pipe' : 'ignore', 'ignore'] });
     } catch {
       done({ code: null, out });
       return;
     }
+    const timer = timeoutMs ? setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs) : null;
     if (stdout) child.stdout.on('data', (d) => { out += d; });
-    child.on('error', () => done({ code: null, out }));
-    child.on('close', (code) => done({ code: code ?? 1, out }));
+    child.on('error', () => { clearTimeout(timer); done({ code: null, out }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      done(timedOut ? { code: 1, out, timedOut } : { code: code ?? 1, out });
+    });
   });
 }
 
 const DEFAULT_TOOLS = {
-  ffmpeg: (args) => run('ffmpeg', ['-v', 'error', '-y', ...args]),
+  ffmpeg: (args, { timeoutMs } = {}) => run('ffmpeg', ['-v', 'error', '-y', ...args], { timeoutMs }),
   async ffprobe(file) {
     const { code, out } = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
       '-show_entries', 'stream=width,height', '-of', 'json', file], { stdout: true });
@@ -68,7 +85,7 @@ function extOf(b) {
   if (at([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
   if (text('GIF87a') || text('GIF89a')) return 'gif';
   if (text('RIFF') && text('WEBP', 8)) return 'webp';
-  if (text('ftyp', 4)) return 'mp4';
+  if (text('ftyp', 4)) return b.length >= 12 && IMAGE_BRANDS.has(String.fromCharCode(...b.subarray(8, 12))) ? null : 'mp4';
   return null;
 }
 
@@ -145,7 +162,7 @@ function writeStaged(file, bytes) {
 /** Skip reason, as an error the entry loop records. */
 class Skip extends Error {}
 
-/** The bytes of a media entry, from the export folders, a fetch, or ffmpeg. */
+/** `{bytes, imageOnly?}` of a media entry, from the export folders, a fetch, or ffmpeg; imageOnly for a fetched photo or GIF. */
 async function sourceBytes(note, entry, opts, scratch) {
   if (note.service === 'mastodon' || note.service === 'twitter') {
     const folder = opts[note.service];
@@ -162,7 +179,7 @@ async function sourceBytes(note, entry, opts, scratch) {
       file = join(media, entry.kind === 'gif' ? name.replace(/\.[^.]*$/, '') + '.mp4' : name);
     }
     try {
-      return readFileSync(file);
+      return { bytes: readFileSync(file) };
     } catch (err) {
       throw new Skip(err.code === 'ENOENT' ? `file not found: ${file}` : `could not read ${file}: ${err.message}`);
     }
@@ -174,10 +191,14 @@ async function sourceBytes(note, entry, opts, scratch) {
     if (isHlsVideo(url)) {
       if (!opts.tools.ffmpeg) throw new Skip('needs ffmpeg');
       const out = scratch('video.mp4');
-      const { code } = await opts.tools.ffmpeg(['-i', url.href, '-c', 'copy', out]);
+      const { code, timedOut } = await opts.tools.ffmpeg(
+        [...VIDEO_INPUT, '-i', url.href, '-c', 'copy', ...VIDEO_OUTPUT, out], { timeoutMs: VIDEO_TIMEOUT_MS });
       if (code === null || code === undefined) throw new Skip('needs ffmpeg');
+      if (timedOut) throw new Skip('ffmpeg timed out copying the video');
       if (code !== 0 || !existsSync(out)) throw new Skip(`ffmpeg could not copy the video (exit ${code})`);
-      return readFileSync(out);
+      // -fs stops the copy at the cap, so a file that reached it was cut short.
+      if (statSync(out).size >= MAX_BYTES) throw new Skip(`too big (${MAX_BYTES} bytes or more)`);
+      return { bytes: readFileSync(out) };
     }
     if (!opts.fetch) throw new Skip('no fetch available');
     let res;
@@ -192,7 +213,7 @@ async function sourceBytes(note, entry, opts, scratch) {
     if (!res.ok) throw new Skip(`HTTP ${res.status}`);
     const type = res.headers.get('content-type') || '';
     if (!/^image\//i.test(type)) throw new Skip(`not an image (${type || 'no Content-Type'})`);
-    try { return await readCapped(res); } catch (err) { throw new Skip(err.message); }
+    try { return { bytes: await readCapped(res), imageOnly: true }; } catch (err) { throw new Skip(err.message); }
   }
   throw new Skip(`unknown service: ${note.service}`);
 }
@@ -203,7 +224,7 @@ async function stillFrame(videoPath, posterKey, root, opts, scratch) {
   if (existsSync(dest)) return posterKey;
   if (!opts.tools.ffmpeg) return null;
   const out = scratch('poster.jpg');
-  const { code } = await opts.tools.ffmpeg(['-i', videoPath, '-frames:v', '1', out]);
+  const { code } = await opts.tools.ffmpeg(['-i', videoPath, '-frames:v', '1', out], { timeoutMs: POSTER_TIMEOUT_MS });
   if (code !== 0 || !existsSync(out)) return null;
   writeStaged(dest, stripLocation(readFileSync(out)));
   return posterKey;
@@ -211,9 +232,11 @@ async function stillFrame(videoPath, posterKey, root, opts, scratch) {
 
 /** Stage one media entry; the entry with its copy fields. */
 async function collectEntry(note, entry, root, opts, scratch) {
-  const bytes = stripLocation(new Uint8Array(await sourceBytes(note, entry, opts, scratch)));
+  const source = await sourceBytes(note, entry, opts, scratch);
+  const bytes = stripLocation(new Uint8Array(source.bytes));
   const ext = extOf(bytes);
   if (!ext) throw new Skip('not a JPEG, PNG, GIF, WebP or MP4');
+  if (source.imageOnly && ext === 'mp4') throw new Skip('not a photo or GIF: the reply is a video');
   const hash = hash16(bytes);
   const key = `notes/${hash}.${ext}`;
   const file = join(root, MEDIA_DIR, key);
@@ -247,7 +270,7 @@ export async function collectNotesMedia(rootDir, options = {}) {
     fetch: options.fetch ?? globalThis.fetch,
     tools: options.tools ?? DEFAULT_TOOLS,
   };
-  const log = options.log ?? (() => {});
+  const log = options.log ?? ((line) => console.warn(line));
   const notes = readNotes(rootDir);
   const skipped = [];
   let added = 0;

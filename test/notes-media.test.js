@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, statSync, utimesSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, statSync, utimesSync, existsSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,10 +38,13 @@ const entryOf = (root, id) => readNotes(root).find((n) => n.id === id).media[0];
 /** Fake ffmpeg: writes a tiny JPEG for a still frame, the fixture clip for a copy. Records its calls. */
 function fakeTools({ probe = { width: 320, height: 240 } } = {}) {
   const calls = [];
+  const options = [];
   return {
     calls,
-    ffmpeg: async (args) => {
+    options,
+    ffmpeg: async (args, opts) => {
       calls.push(args);
+      options.push(opts);
       const out = args[args.length - 1];
       writeFileSync(out, args.includes('-frames:v') ? JPEG : readFileSync(join(mastodon, CLIP)));
       return { code: 0 };
@@ -215,11 +218,28 @@ test('the Bluesky video needs ffmpeg', async () => {
   const unavailable = await collectNotesMedia(root, { fetch, tools: { ffmpeg: async () => ({ code: null }) }, log: silent });
   assert.deepEqual(unavailable.skipped, [{ id: video.id, reason: 'needs ffmpeg' }]);
 
+  const big = await collectNotesMedia(root, {
+    fetch, log: silent,
+    tools: {
+      ffmpeg: async (args) => {
+        const out = args[args.length - 1];
+        writeFileSync(out, '');
+        truncateSync(out, 100 * 1024 * 1024); // sparse: what ffmpeg -fs leaves at the cap
+        return { code: 0 };
+      },
+    },
+  });
+  assert.equal(big.added, 0);
+  assert.match(big.skipped[0].reason, /too big/);
+
   const tools = fakeTools();
   const result = await collectNotesMedia(root, { fetch, tools, log: silent });
   assert.deepEqual(result, { added: 1, skipped: [] });
-  assert.deepEqual(tools.calls[0].slice(0, 4), ['-i', url, '-c', 'copy']);
-  assert.ok(tools.calls[0][4].endsWith('.mp4'));
+  const [copy, out] = [tools.calls[0].slice(0, -1), tools.calls[0].at(-1)];
+  assert.deepEqual(copy, ['-rw_timeout', '30000000', '-protocol_whitelist', 'https,tls,tcp,hls,crypto,file',
+    '-i', url, '-c', 'copy', '-fs', '104857600']);
+  assert.ok(out.endsWith('.mp4'));
+  assert.equal(tools.options[0].timeoutMs, 10 * 60 * 1000, 'the download is killed after 10 minutes');
   const entry = entryOf(root, video.id);
   assert.equal(entry.type, 'video/mp4');
   assert.ok(entry.poster);
@@ -257,4 +277,25 @@ test('the same photo in two notes is stored once', async () => {
   assert.equal(result.added, 2);
   assert.equal(entryOf(root, a.id).key, entryOf(root, b.id).key);
   assert.equal(stagedFiles(root).length, 1);
+});
+
+test('a Bluesky photo or GIF that turns out to be a video or AVIF is skipped', async () => {
+  const ftyp = (brand) => Uint8Array.from([0, 0, 0, 16, ...Buffer.from('ftyp'), ...Buffer.from(brand), 0, 0, 2, 0]);
+  const bodies = { video: readFileSync(join(mastodon, CLIP)), avif: ftyp('avif'), heic: ftyp('heic') };
+  const notes = Object.keys(bodies).map((k) => note('bluesky', [{ kind: 'photo', url: `https://cdn.bsky.app/img/${k}`, alt: '', file: '' }]));
+  const root = site(notes);
+  const fetch = fakeFetch((url) => image(bodies[url.split('/').pop()], 'image/jpeg'));
+  const result = await collectNotesMedia(root, { fetch, tools: {}, log: silent });
+  assert.equal(result.added, 0);
+  assert.match(result.skipped.find((s) => s.id === notes[0].id).reason, /not a photo or GIF/);
+  for (const n of notes.slice(1)) assert.match(result.skipped.find((s) => s.id === n.id).reason, /not a JPEG/);
+  assert.deepEqual(stagedFiles(root), []);
+});
+
+test('by default each skip is one console.warn line', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const root = site([note('twitter', [{ kind: 'photo', file: '100-AAAphoto.png', alt: '' }])]);
+  await collectNotesMedia(root, { tools: {} });
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(warn.mock.calls[0].arguments[0], /no export folder given/);
 });
