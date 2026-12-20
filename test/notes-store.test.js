@@ -89,6 +89,44 @@ test('mergeNotes replaces by id, keeps the rest, newest first', () => {
   assert.equal(out[2].text, 'new');
 });
 
+const withMedia = (id, media) => ({ ...note(id, '2021-01-01T00:00:00.000Z'), media });
+const COPY = { key: 'notes/0123456789abcdef.jpg', type: 'image/jpeg', width: 640, height: 480, poster: 'notes/0123456789abcdef.poster.jpg' };
+
+test('mergeNotes keeps a media copy when the same post comes back', () => {
+  const old = withMedia('1', [{ kind: 'photo', cid: 'bafyA', url: 'https://cdn/a', alt: '', file: '', ...COPY }]);
+  const fresh = withMedia('1', [{ kind: 'photo', cid: 'bafyA', url: 'https://cdn/a2', alt: 'new alt', file: '' }]);
+  const m = mergeNotes([old], [fresh])[0].media[0];
+  assert.equal(m.key, 'notes/0123456789abcdef.jpg');
+  assert.equal(m.type, 'image/jpeg');
+  assert.equal(m.width, 640);
+  assert.equal(m.height, 480);
+  assert.equal(m.poster, 'notes/0123456789abcdef.poster.jpg');
+  assert.equal(m.alt, 'new alt');
+});
+
+test('mergeNotes keeps a media copy, matching by file for an export re-import', () => {
+  const old = withMedia('1', [{ kind: 'photo', cid: '', url: '', alt: '', file: '1-a.jpg', ...COPY }]);
+  const fresh = withMedia('1', [{ kind: 'photo', cid: '', url: '', alt: '', file: '1-a.jpg' }]);
+  assert.equal(mergeNotes([old], [fresh])[0].media[0].key, COPY.key);
+});
+
+test('mergeNotes does not carry a copy to a different photo', () => {
+  const old = withMedia('1', [{ kind: 'photo', cid: 'bafyA', url: '', alt: '', file: '', ...COPY }]);
+  const fresh = withMedia('1', [{ kind: 'photo', cid: 'bafyB', url: '', alt: '', file: '' }]);
+  const m = mergeNotes([old], [fresh])[0].media[0];
+  assert.equal(m.key, undefined);
+  assert.equal(m.width, undefined);
+});
+
+test('mergeNotes lets an incoming key win', () => {
+  const old = withMedia('1', [{ kind: 'photo', cid: 'bafyA', url: '', alt: '', file: '', ...COPY }]);
+  const fresh = withMedia('1', [{ kind: 'photo', cid: 'bafyA', url: '', alt: '', file: '', key: 'notes/ffffffffffffffff.png', type: 'image/png' }]);
+  const m = mergeNotes([old], [fresh])[0].media[0];
+  assert.equal(m.key, 'notes/ffffffffffffffff.png');
+  assert.equal(m.type, 'image/png');
+  assert.equal(m.width, undefined);
+});
+
 test('writeNotes deletes a year file whose year has no notes left, and only year files', () => {
   const dir = tmp();
   try {

@@ -85,6 +85,32 @@ export function writeNotes(rootDir, notes) {
 export function mergeNotes(existing, incoming) {
   const byId = new Map();
   for (const note of existing) byId.set(note.id, note);
-  for (const note of incoming) byId.set(note.id, note);
+  for (const note of incoming) byId.set(note.id, keepCopies(note, byId.get(note.id)));
   return [...byId.values()].sort(byNewest);
+}
+
+const COPY_FIELDS = ['key', 'type', 'width', 'height', 'poster'];
+
+/** The old media entry for the same source: same cid, else same url, else same file (non-empty only). */
+function sameSource(entry, olds) {
+  for (const field of ['cid', 'url', 'file']) {
+    if (!entry[field]) continue;
+    const hit = olds.find((o) => o && o[field] === entry[field]);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Carry the R2 copy fields of the existing note's media over to the incoming note's media. */
+function keepCopies(note, previous) {
+  if (!previous || !Array.isArray(note.media) || !Array.isArray(previous.media)) return note;
+  const media = note.media.map((entry) => {
+    if (!entry || entry.key) return entry;
+    const old = sameSource(entry, previous.media);
+    if (!old || !old.key) return entry;
+    const out = { ...entry };
+    for (const f of COPY_FIELDS) if (old[f] !== undefined) out[f] = old[f];
+    return out;
+  });
+  return { ...note, media };
 }
