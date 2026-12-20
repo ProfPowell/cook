@@ -20,11 +20,12 @@ const FETCH_HOSTS = new Set(['cdn.bsky.app', 'video.bsky.app', 'media.tenor.com'
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_BYTES = 100 * 1024 * 1024;
 // ffmpeg's download of a Bluesky video: each read times out like a fetch (microseconds), the
-// output stops at the cap, only https (and the HLS parts it is made of) is opened, and the
-// whole run is killed after ten minutes. A still frame is killed after two.
-const VIDEO_INPUT = ['-rw_timeout', String(FETCH_TIMEOUT_MS * 1000), '-protocol_whitelist', 'https,tls,tcp,hls,crypto,file'];
+// output stops at the cap, only https (and the HLS parts it is made of) is opened, never a
+// local file, and the whole run is killed after three minutes (inside the four a site's
+// build gives the media step). A still frame is killed after two.
+const VIDEO_INPUT = ['-rw_timeout', String(FETCH_TIMEOUT_MS * 1000), '-protocol_whitelist', 'https,tls,tcp,hls,crypto'];
 const VIDEO_OUTPUT = ['-fs', String(MAX_BYTES)];
-const VIDEO_TIMEOUT_MS = 10 * 60 * 1000;
+const VIDEO_TIMEOUT_MS = 3 * 60 * 1000;
 const POSTER_TIMEOUT_MS = 2 * 60 * 1000;
 // ISO box files that are photos, not MP4s.
 const IMAGE_BRANDS = new Set(['avif', 'avis', 'heic', 'heix', 'mif1']);
@@ -338,11 +339,21 @@ function readUploadList(rootDir) {
   return Array.isArray(list) ? list : [];
 }
 
+// Puts that fail this many times in a row with the same error stop the upload.
+const SAME_FAILURE_LIMIT = 3;
+
+function writeUploadList(rootDir, listed) {
+  mkdirSync(join(rootDir, 'data'), { recursive: true });
+  writeFileSync(join(rootDir, ...LIST_FILE), JSON.stringify({ uploaded: [...listed].sort() }, null, 2) + '\n');
+}
+
 /**
  * Send the staged notes media that notes reference and the upload list
  * (data/notes-media.json) does not have to the R2 bucket, one wrangler put each. A key that
- * is referenced but not staged is skipped with a log line. The list is rewritten once, at
- * the end, and only when a put succeeded.
+ * is referenced but not staged is skipped with a log line. The list is rewritten after each
+ * put that succeeds, so a run that is killed keeps what it sent. The loop stops when wrangler
+ * cannot run at all (code null), or after three failures in a row with the same error; the
+ * keys left are reported as failed with the reason 'not tried'.
  * @param {string} rootDir
  * @param {{bucket: string, run?: (args: string[]) => Promise<{code: number|null, stderr: string}>,
  *   log?: (line: string) => void}} options  `run` defaults to `npx wrangler`.
@@ -358,10 +369,15 @@ export async function uploadNotesMedia(rootDir, { bucket, run = runWrangler, log
   }
   const uploaded = [];
   const failed = [];
+  let stop = null;
+  let last = null;
+  let same = 0;
+  const notTried = [];
   for (const key of [...wanted].sort()) {
     if (listed.has(key)) continue;
     const file = join(rootDir, MEDIA_DIR, key);
     if (!existsSync(file)) { log(`notes media: ${key} is not staged; skipped`); continue; }
+    if (stop) { notTried.push(key); continue; }
     const type = UPLOAD_TYPES[extname(key).slice(1).toLowerCase()];
     if (!type) { failed.push({ key, reason: 'unknown file type' }); log(`notes media: ${key}: unknown file type`); continue; }
     let result;
@@ -370,18 +386,26 @@ export async function uploadNotesMedia(rootDir, { bucket, run = runWrangler, log
     } catch (err) {
       result = { code: null, stderr: err.message };
     }
-    if (result.code === 0) {
+    if (result?.code === 0) {
       uploaded.push(key);
       listed.add(key);
+      writeUploadList(rootDir, listed);
+      last = null;
+      same = 0;
     } else {
-      const reason = (result.stderr || '').trim() || (result.code === null ? 'wrangler could not run' : `exit ${result.code}`);
+      const code = result ? result.code : null;
+      const reason = (result?.stderr || '').trim() || (code === null ? 'wrangler could not run' : `exit ${code}`);
       failed.push({ key, reason });
       log(`notes media: ${key} not uploaded: ${reason}`);
+      same = reason === last ? same + 1 : 1;
+      last = reason;
+      if (code === null) stop = reason;
+      else if (same >= SAME_FAILURE_LIMIT) stop = `${reason} (${same} times in a row)`;
     }
   }
-  if (uploaded.length) {
-    mkdirSync(join(rootDir, 'data'), { recursive: true });
-    writeFileSync(join(rootDir, ...LIST_FILE), JSON.stringify({ uploaded: [...listed].sort() }, null, 2) + '\n');
+  if (stop) {
+    for (const key of notTried) failed.push({ key, reason: 'not tried' });
+    log(`[notes] stopping upload: ${stop}; ${notTried.length} not tried`);
   }
   return { uploaded, failed };
 }

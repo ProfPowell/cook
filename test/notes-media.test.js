@@ -237,10 +237,10 @@ test('the Bluesky video needs ffmpeg', async () => {
   const result = await collectNotesMedia(root, { fetch, tools, log: silent });
   assert.deepEqual(result, { added: 1, skipped: [] });
   const [copy, out] = [tools.calls[0].slice(0, -1), tools.calls[0].at(-1)];
-  assert.deepEqual(copy, ['-rw_timeout', '30000000', '-protocol_whitelist', 'https,tls,tcp,hls,crypto,file',
+  assert.deepEqual(copy, ['-rw_timeout', '30000000', '-protocol_whitelist', 'https,tls,tcp,hls,crypto',
     '-i', url, '-c', 'copy', '-fs', '104857600']);
   assert.ok(out.endsWith('.mp4'));
-  assert.equal(tools.options[0].timeoutMs, 10 * 60 * 1000, 'the download is killed after 10 minutes');
+  assert.equal(tools.options[0].timeoutMs, 3 * 60 * 1000, 'the download is killed after 3 minutes (inside the site build\'s 4-minute limit)');
   const entry = entryOf(root, video.id);
   assert.equal(entry.type, 'video/mp4');
   assert.ok(entry.poster);
@@ -345,6 +345,62 @@ test('a failed put is reported and not listed', async () => {
   assert.deepEqual(r.uploaded, [K3]);
   assert.deepEqual(r.failed, [{ key: K1, reason: 'bucket not found' }]);
   assert.equal(listOf(root), JSON.stringify({ uploaded: [K3] }, null, 2) + '\n');
+});
+
+test('the list is written after each put, so an interrupted run keeps its progress', async () => {
+  const root = stagedSite([K1, K2, K3], [{ kind: 'photo', key: K1 }, { kind: 'video', key: K2 }, { kind: 'photo', key: K3 }]);
+  const seen = [];
+  const lines = [];
+  const run = async (args) => {
+    if (args[3].endsWith(K1)) return { code: 0, stderr: '' };
+    seen.push(listOf(root));
+    throw new Error('killed');
+  };
+  const r = await uploadNotesMedia(root, { bucket: 'b', run, log: (l) => lines.push(l) });
+  assert.deepEqual(seen, [JSON.stringify({ uploaded: [K1] }, null, 2) + '\n'], 'K1 is listed before the next put starts');
+  assert.deepEqual(r.uploaded, [K1]);
+  assert.deepEqual(r.failed, [{ key: K2, reason: 'killed' }, { key: K3, reason: 'not tried' }], 'a put that could not run stops the loop');
+  assert.ok(lines.includes('[notes] stopping upload: killed; 1 not tried'), lines.join('\n'));
+  assert.equal(listOf(root), JSON.stringify({ uploaded: [K1] }, null, 2) + '\n');
+});
+
+test('wrangler that cannot start (code null) stops the loop at once', async () => {
+  const root = stagedSite([K1, K2, K3], [{ kind: 'photo', key: K1 }, { kind: 'video', key: K2 }, { kind: 'photo', key: K3 }]);
+  const calls = [];
+  const lines = [];
+  const run = async (args) => { calls.push(args[3]); return { code: null, stderr: 'spawn npx ENOENT' }; };
+  const r = await uploadNotesMedia(root, { bucket: 'b', run, log: (l) => lines.push(l) });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(r.failed.map((f) => f.reason), ['spawn npx ENOENT', 'not tried', 'not tried']);
+  assert.ok(lines.includes('[notes] stopping upload: spawn npx ENOENT; 2 not tried'), lines.join('\n'));
+  assert.equal(existsSync(join(root, 'data', 'notes-media.json')), false);
+});
+
+test('three failures in a row with the same error stop the loop', async () => {
+  const K4 = 'notes/dddddddddddddddd.jpg';
+  const K5 = 'notes/eeeeeeeeeeeeeeee.jpg';
+  const keys = [K1, K2, K3, K4, K5];
+  const root = stagedSite(keys, keys.map((key) => ({ kind: 'photo', key })));
+  const calls = [];
+  const lines = [];
+  const run = async (args) => { calls.push(args[3]); return { code: 1, stderr: 'Authentication error\n' }; };
+  const r = await uploadNotesMedia(root, { bucket: 'b', run, log: (l) => lines.push(l) });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(r.uploaded, []);
+  assert.deepEqual(r.failed.map((f) => f.reason), ['Authentication error', 'Authentication error', 'Authentication error', 'not tried', 'not tried']);
+  assert.deepEqual(r.failed.map((f) => f.key), [K1, K2, K3, K4, K5]);
+  assert.ok(lines.includes('[notes] stopping upload: Authentication error (3 times in a row); 2 not tried'), lines.join('\n'));
+});
+
+test('different errors, or a success between them, do not stop the loop', async () => {
+  const K4 = 'notes/dddddddddddddddd.jpg';
+  const keys = [K1, K2, K3, K4];
+  const root = stagedSite(keys, keys.map((key) => ({ kind: 'photo', key })));
+  const replies = [{ code: 1, stderr: 'x' }, { code: 1, stderr: 'x' }, { code: 0, stderr: '' }, { code: 1, stderr: 'x' }];
+  const r = await uploadNotesMedia(root, { bucket: 'b', run: async () => replies.shift(), log: silent });
+  assert.deepEqual(r.uploaded, [K3]);
+  assert.equal(r.failed.length, 3);
+  assert.ok(r.failed.every((f) => f.reason === 'x'));
 });
 
 test('nothing staged sends nothing and writes no list', async () => {

@@ -90,10 +90,18 @@ Then send the copies to Cloudflare R2. The bucket must exist first (`npx wrangle
 cook notes media upload --bucket thomasapowell-media
 ```
 
-Cook uploads only the files your notes reference and `data/notes-media.json` does not list, then adds them to that list. A failed upload is reported and tried again next time. The command exits with an error only for bad arguments or when every upload failed.
+Cook uploads only the files your notes reference and `data/notes-media.json` does not list, and adds each one to that list as soon as it is sent, so a run that is stopped keeps what it sent. A failed upload is reported and tried again next time. If wrangler cannot run at all, or three uploads in a row fail with the same error, Cook stops, prints one line, and reports the rest as not tried. The command exits with an error only for bad arguments or when every upload failed.
+
+A Bluesky video's download is stopped after three minutes and skipped.
 
 ## Offline
 
 Set `COOK_OFFLINE=1` and `cook notes sync` makes no requests. It prints one note and leaves the archive alone.
 
-A build does not copy or upload media while `TAP_OFFLINE=1` or `COOK_OFFLINE=1` is set, and a failure there warns and lets the build continue. Run `cook notes media` and `cook notes media upload` yourself when you are online.
+`cook notes media` and `cook notes media upload` always run when you call them; they do not check `COOK_OFFLINE`. If your site's build script runs them before a build, have the script decide when not to:
+
+- Skip both while `COOK_OFFLINE=1` (or your site's own offline flag) is set.
+- Skip both on CI builds (for example when `CI` or Cloudflare's `WORKERS_CI=1` is set). A cloud build has no export folders, may have no `ffmpeg`, and may not be allowed to write to the bucket, so run media on your own machine. Commit `data/notes-media.json` with `data/notes`, and a cloud build still shows the media it lists.
+- Give each step a time limit, and let a failure or a timeout print one line and the build continue without the new media.
+
+Run them yourself when you are online.
