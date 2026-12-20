@@ -9,3 +9,4 @@ export * from './twitter.js';
 export * from './mastodon.js';
 export * from './bluesky.js';
 export * from './syndication.js';
+export * from './media.js';

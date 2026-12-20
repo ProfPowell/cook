@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, extname, join, resolve, sep } from 'node:path';
 import { readNotes, writeNotes } from './store.js';
 import { stripLocation } from './strip-location.js';
 
@@ -303,4 +303,85 @@ export async function collectNotesMedia(rootDir, options = {}) {
   }
   if (added) writeNotes(rootDir, notes);
   return { added, skipped };
+}
+
+const UPLOAD_TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  mp4: 'video/mp4', m4a: 'audio/mp4', mp3: 'audio/mpeg',
+};
+const LIST_FILE = ['data', 'notes-media.json'];
+
+/** Run `npx wrangler <args>`; `{code, stderr}`, with `code: null` when it cannot start. */
+function runWrangler(args) {
+  return new Promise((done) => {
+    let stderr = '';
+    let child;
+    try {
+      child = spawn('npx', ['wrangler', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (err) {
+      done({ code: null, stderr: err.message });
+      return;
+    }
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => done({ code: null, stderr: err.message }));
+    child.on('close', (code) => done({ code: code ?? 1, stderr }));
+  });
+}
+
+function readUploadList(rootDir) {
+  const file = join(rootDir, ...LIST_FILE);
+  if (!existsSync(file)) return [];
+  let list;
+  try { list = JSON.parse(readFileSync(file, 'utf8')).uploaded; } catch (err) {
+    throw new Error(`Could not read data/notes-media.json: ${err.message}`);
+  }
+  return Array.isArray(list) ? list : [];
+}
+
+/**
+ * Send the staged notes media that notes reference and the upload list
+ * (data/notes-media.json) does not have to the R2 bucket, one wrangler put each. A key that
+ * is referenced but not staged is skipped with a log line. The list is rewritten once, at
+ * the end, and only when a put succeeded.
+ * @param {string} rootDir
+ * @param {{bucket: string, run?: (args: string[]) => Promise<{code: number|null, stderr: string}>,
+ *   log?: (line: string) => void}} options  `run` defaults to `npx wrangler`.
+ * @returns {Promise<{uploaded: string[], failed: {key: string, reason: string}[]}>}
+ */
+export async function uploadNotesMedia(rootDir, { bucket, run = runWrangler, log = () => {} } = {}) {
+  const listed = new Set(readUploadList(rootDir));
+  const wanted = new Set();
+  for (const note of readNotes(rootDir)) {
+    for (const entry of Array.isArray(note.media) ? note.media : []) {
+      for (const key of [entry?.key, entry?.poster]) if (typeof key === 'string' && key) wanted.add(key);
+    }
+  }
+  const uploaded = [];
+  const failed = [];
+  for (const key of [...wanted].sort()) {
+    if (listed.has(key)) continue;
+    const file = join(rootDir, MEDIA_DIR, key);
+    if (!existsSync(file)) { log(`notes media: ${key} is not staged; skipped`); continue; }
+    const type = UPLOAD_TYPES[extname(key).slice(1).toLowerCase()];
+    if (!type) { failed.push({ key, reason: 'unknown file type' }); log(`notes media: ${key}: unknown file type`); continue; }
+    let result;
+    try {
+      result = await run(['r2', 'object', 'put', `${bucket}/${key}`, '--file', file, '--content-type', type, '--remote']);
+    } catch (err) {
+      result = { code: null, stderr: err.message };
+    }
+    if (result.code === 0) {
+      uploaded.push(key);
+      listed.add(key);
+    } else {
+      const reason = (result.stderr || '').trim() || (result.code === null ? 'wrangler could not run' : `exit ${result.code}`);
+      failed.push({ key, reason });
+      log(`notes media: ${key} not uploaded: ${reason}`);
+    }
+  }
+  if (uploaded.length) {
+    mkdirSync(join(rootDir, 'data'), { recursive: true });
+    writeFileSync(join(rootDir, ...LIST_FILE), JSON.stringify({ uploaded: [...listed].sort() }, null, 2) + '\n');
+  }
+  return { uploaded, failed };
 }

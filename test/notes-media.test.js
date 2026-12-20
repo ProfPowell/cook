@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, statSync, utimesSync, existsSync, truncateSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, statSync, utimesSync, existsSync, truncateSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectNotesMedia, mediaKey, MEDIA_DIR } from '../scripts/social/notes/media.js';
+import { collectNotesMedia, uploadNotesMedia, mediaKey, MEDIA_DIR } from '../scripts/social/notes/media.js';
 import { readNotes, writeNotes } from '../scripts/social/notes/store.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -298,4 +299,74 @@ test('by default each skip is one console.warn line', async (t) => {
   await collectNotesMedia(root, { tools: {} });
   assert.equal(warn.mock.callCount(), 1);
   assert.match(warn.mock.calls[0].arguments[0], /no export folder given/);
+});
+
+// ---- upload ----
+
+const K1 = 'notes/aaaaaaaaaaaaaaaa.jpg';
+const K2 = 'notes/bbbbbbbbbbbbbbbb.mp4';
+const K2P = 'notes/bbbbbbbbbbbbbbbb.poster.jpg';
+const K3 = 'notes/cccccccccccccccc.png';
+
+function stagedSite(keys, entries, uploaded) {
+  const root = site([note('mastodon', entries)]);
+  for (const k of keys) {
+    mkdirSync(join(root, MEDIA_DIR, 'notes'), { recursive: true });
+    writeFileSync(join(root, MEDIA_DIR, k), 'bytes');
+  }
+  if (uploaded) {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'notes-media.json'), JSON.stringify({ uploaded }));
+  }
+  return root;
+}
+const listOf = (root) => readFileSync(join(root, 'data', 'notes-media.json'), 'utf8');
+
+test('uploads only what the list does not have', async () => {
+  const root = stagedSite([K1, K2, K2P, K3, 'notes/dddddddddddddddd.jpg', 'notes/eeeeeeeeeeeeeeee.jpg.part'], [
+    { kind: 'photo', key: K1 }, { kind: 'video', key: K2, poster: K2P }, { kind: 'photo', key: K3 },
+  ], [K3]);
+  const calls = [];
+  const run = async (args) => { calls.push(args); return { code: 0, stderr: '' }; };
+  const r = await uploadNotesMedia(root, { bucket: 'b', run, log: silent });
+  assert.deepEqual(calls, [
+    ['r2', 'object', 'put', `b/${K1}`, '--file', join(root, MEDIA_DIR, K1), '--content-type', 'image/jpeg', '--remote'],
+    ['r2', 'object', 'put', `b/${K2}`, '--file', join(root, MEDIA_DIR, K2), '--content-type', 'video/mp4', '--remote'],
+    ['r2', 'object', 'put', `b/${K2P}`, '--file', join(root, MEDIA_DIR, K2P), '--content-type', 'image/jpeg', '--remote'],
+  ]);
+  assert.deepEqual(r, { uploaded: [K1, K2, K2P], failed: [] });
+  assert.equal(listOf(root), JSON.stringify({ uploaded: [K1, K2, K2P, K3] }, null, 2) + '\n');
+});
+
+test('a failed put is reported and not listed', async () => {
+  const root = stagedSite([K1, K3], [{ kind: 'photo', key: K1 }, { kind: 'photo', key: K3 }]);
+  const run = async (args) => (args[3].endsWith(K1) ? { code: 1, stderr: 'bucket not found' } : { code: 0, stderr: '' });
+  const r = await uploadNotesMedia(root, { bucket: 'b', run, log: silent });
+  assert.deepEqual(r.uploaded, [K3]);
+  assert.deepEqual(r.failed, [{ key: K1, reason: 'bucket not found' }]);
+  assert.equal(listOf(root), JSON.stringify({ uploaded: [K3] }, null, 2) + '\n');
+});
+
+test('nothing staged sends nothing and writes no list', async () => {
+  const root = stagedSite([], [{ kind: 'photo', key: K1 }]);
+  const lines = [];
+  const run = async () => assert.fail('run called');
+  const r = await uploadNotesMedia(root, { bucket: 'b', run, log: (l) => lines.push(l) });
+  assert.deepEqual(r, { uploaded: [], failed: [] });
+  assert.equal(existsSync(join(root, 'data', 'notes-media.json')), false);
+  assert.equal(lines.length, 1);
+});
+
+test('a run that sends nothing leaves the list file alone', async () => {
+  const root = stagedSite([K1], [{ kind: 'photo', key: K1 }], [K1]);
+  const before = statSync(join(root, 'data', 'notes-media.json')).mtimeMs;
+  await uploadNotesMedia(root, { bucket: 'b', run: async () => assert.fail('run called'), log: silent });
+  assert.equal(statSync(join(root, 'data', 'notes-media.json')).mtimeMs, before);
+});
+
+test('cook notes media upload without --bucket prints usage and exits 1', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cook-notes-media-cli-'));
+  const r = spawnSync(process.execPath, [join(here, '..', 'bin', 'cook.js'), 'notes', 'media', 'upload'], { cwd: root, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Usage: cook notes media upload --bucket <name>/);
 });

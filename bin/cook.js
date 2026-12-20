@@ -24,7 +24,7 @@ Usage:
   cook dev            Build + live-reload dev server
   cook dev --port N   Dev server on a custom port (default: 3000)
   cook check-layouts  Check src/layouts and src/includes against the layout format
-  cook notes          Notes archive: import-twitter / import-mastodon <export folder>, sync
+  cook notes          Notes archive: import-twitter / import-mastodon <export folder>, sync, media
   cook --help         Show this help
   cook --version      Show version
 `);
@@ -96,6 +96,43 @@ switch (command) {
       }
       break;
     }
+    if (sub === 'media') {
+      const rest = args.slice(1);
+      const usage = rest[0] === 'upload'
+        ? 'Usage: cook notes media upload --bucket <name>'
+        : 'Usage: cook notes media [--mastodon <export folder>] [--twitter <export folder>]';
+      const flag = (name) => {
+        const i = rest.indexOf(name);
+        return i === -1 ? undefined : rest[i + 1];
+      };
+      const upload = rest[0] === 'upload';
+      const known = upload ? ['--bucket'] : ['--mastodon', '--twitter'];
+      const flags = upload ? rest.slice(1) : rest;
+      const bad = flags.length % 2 !== 0 || flags.some((a, i) => (i % 2 === 0 ? !known.includes(a) : a.startsWith('--')));
+      if (bad || (upload && !flag('--bucket'))) {
+        console.error(usage);
+        process.exit(1);
+      }
+      try {
+        const media = await import('../scripts/social/notes/media.js');
+        const log = (line) => console.log(line);
+        if (upload) {
+          const { uploaded, failed } = await media.uploadNotesMedia(process.cwd(), { bucket: flag('--bucket'), log });
+          console.log(`${uploaded.length} uploaded, ${failed.length} failed`);
+          if (failed.length > 0 && uploaded.length === 0) process.exit(1);
+        } else {
+          const abs = (d) => (d ? path.resolve(d) : undefined);
+          const { added, skipped } = await media.collectNotesMedia(process.cwd(), {
+            mastodon: abs(flag('--mastodon')), twitter: abs(flag('--twitter')), log,
+          });
+          console.log(`${added} added, ${skipped.length} skipped`);
+        }
+      } catch (err) {
+        console.error(err.message);
+        process.exit(1);
+      }
+      break;
+    }
     if (sub !== 'import-twitter' && sub !== 'import-mastodon') {
       console.log(`
 Usage:
@@ -103,6 +140,9 @@ Usage:
   cook notes import-twitter <export folder>   Add your Twitter export's posts to data/notes
   cook notes import-mastodon <export folder>  Add your Mastodon export's posts to data/notes
   cook notes sync                             Keep your archived Bluesky posts up to date
+  cook notes media [--mastodon <folder>] [--twitter <folder>]
+                                              Copy your notes' photos, GIFs and videos into .notes-media
+  cook notes media upload --bucket <name>     Send the copied files to your R2 bucket
 `);
       process.exit(sub === undefined ? 0 : 1);
     }

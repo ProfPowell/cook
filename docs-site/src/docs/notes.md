@@ -74,6 +74,26 @@ A post you delete on Bluesky is removed from the archive only when Cook is sure 
 
 When a read fails or looks wrong, Cook keeps the archive as it was (posts added before the failure are kept), prints a warning, and exits normally, so a build is never failed by a sync.
 
+## Photos, GIFs and videos
+
+Notes keep the text of a post; `cook notes media` keeps its media too. It copies each photo, GIF and video into a staging folder, `.notes-media/` (add it to `.gitignore`), strips any location data, and names the file by its content, like `notes/3fa9c0d2b71e4a58.jpg`. The note's media entry gets `key`, `type`, `width` and `height`; a video also gets a `poster`, a still frame made with `ffmpeg`.
+
+```bash
+cook notes media --mastodon ~/exports/mastodon --twitter ~/exports/twitter
+```
+
+Run it once with `--mastodon` and `--twitter` pointing at your export folders, because those posts' files live only there. Bluesky media is fetched from Bluesky's own hosts, so it needs no flag. Leave a flag out and that service's media is skipped. A file that is missing, too big (100 MB) or not a photo, GIF or video is skipped with one line, and the run goes on. Running it again copies only what is new.
+
+Then send the copies to Cloudflare R2. The bucket must exist first (`npx wrangler r2 bucket create <name>`) and wrangler must be logged in:
+
+```bash
+cook notes media upload --bucket thomasapowell-media
+```
+
+Cook uploads only the files your notes reference and `data/notes-media.json` does not list, then adds them to that list. A failed upload is reported and tried again next time. The command exits with an error only for bad arguments or when every upload failed.
+
 ## Offline
 
 Set `COOK_OFFLINE=1` and `cook notes sync` makes no requests. It prints one note and leaves the archive alone.
+
+A build does not copy or upload media while `TAP_OFFLINE=1` or `COOK_OFFLINE=1` is set, and a failure there warns and lets the build continue. Run `cook notes media` and `cook notes media upload` yourself when you are online.
