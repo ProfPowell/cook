@@ -1,0 +1,260 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, statSync, utimesSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { collectNotesMedia, mediaKey, MEDIA_DIR } from '../scripts/social/notes/media.js';
+import { readNotes, writeNotes } from '../scripts/social/notes/store.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixtures = join(here, 'fixtures-notes-media');
+const mastodon = join(fixtures, 'mastodon');
+const twitter = join(fixtures, 'twitter');
+const PHOTO = 'media_attachments/files/111/original/photo.jpg';
+const CLIP = 'media_attachments/files/222/original/clip.mp4';
+const JPEG = readFileSync(join(mastodon, PHOTO));
+const GIF = Uint8Array.from([...Buffer.from('GIF89a'), 7, 0, 5, 0, 0, 0, 0, 0x3b]);
+const KEY = /^notes\/[0-9a-f]{16}\.(jpg|png|gif|mp4)$/;
+const silent = () => {};
+
+let seq = 0;
+const note = (service, media, extra = {}) => ({
+  id: `${service}:${++seq}`, service, date: '2023-05-06T07:08:09.000Z', text: 'hi', media, ...extra,
+});
+
+function site(notes) {
+  const root = mkdtempSync(join(tmpdir(), 'cook-notes-media-'));
+  writeNotes(root, notes);
+  return root;
+}
+const stored = (root, key) => readFileSync(join(root, MEDIA_DIR, key));
+const stagedFiles = (root) => {
+  const dir = join(root, MEDIA_DIR, 'notes');
+  return existsSync(dir) ? readdirSync(dir).sort() : [];
+};
+const entryOf = (root, id) => readNotes(root).find((n) => n.id === id).media[0];
+
+/** Fake ffmpeg: writes a tiny JPEG for a still frame, the fixture clip for a copy. Records its calls. */
+function fakeTools({ probe = { width: 320, height: 240 } } = {}) {
+  const calls = [];
+  return {
+    calls,
+    ffmpeg: async (args) => {
+      calls.push(args);
+      const out = args[args.length - 1];
+      writeFileSync(out, args.includes('-frames:v') ? JPEG : readFileSync(join(mastodon, CLIP)));
+      return { code: 0 };
+    },
+    ffprobe: async (file) => (file.endsWith('.mp4') ? probe : null),
+  };
+}
+
+/** A fetch that answers every URL with `make()` and records what it was asked. */
+function fakeFetch(make) {
+  const calls = [];
+  const fn = async (url, init) => { calls.push({ url, init }); return make(url); };
+  fn.calls = calls;
+  return fn;
+}
+const image = (bytes, type) => new Response(bytes, { headers: { 'content-type': type } });
+
+test('mediaKey: notes/ + the first 16 hex of the SHA-256 + the extension', () => {
+  // SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223...
+  assert.equal(mediaKey(Buffer.from('abc'), 'jpg'), 'notes/ba7816bf8f01cfea.jpg');
+  assert.equal(MEDIA_DIR, '.notes-media');
+});
+
+test('collects a Mastodon photo without its GPS', async () => {
+  const n = note('mastodon', [{ kind: 'photo', file: PHOTO, alt: 'A photo' }]);
+  const root = site([n]);
+  const result = await collectNotesMedia(root, { mastodon, tools: {}, log: silent });
+  assert.deepEqual(result, { added: 1, skipped: [] });
+  const entry = entryOf(root, n.id);
+  assert.match(entry.key, KEY);
+  assert.ok(entry.key.endsWith('.jpg'));
+  assert.equal(entry.type, 'image/jpeg');
+  assert.equal(entry.width, 40);
+  assert.equal(entry.height, 30);
+  assert.equal(entry.alt, 'A photo');
+  assert.equal(entry.poster, undefined);
+  const bytes = stored(root, entry.key);
+  assert.equal(bytes.includes('GPSLatitude'), false, 'location removed');
+  assert.equal(JPEG.includes('GPSLatitude'), true, 'the fixture has a location');
+  assert.equal(entry.key, mediaKey(bytes, 'jpg'), 'keyed by the stripped bytes');
+});
+
+test('a Mastodon video is stored without its place, with a still frame and ffprobe size', async () => {
+  const n = note('mastodon', [{ kind: 'video', file: CLIP, alt: '' }]);
+  const root = site([n]);
+  const tools = fakeTools();
+  await collectNotesMedia(root, { mastodon, tools, log: silent });
+  const entry = entryOf(root, n.id);
+  assert.equal(entry.type, 'video/mp4');
+  assert.equal(stored(root, entry.key).includes('+40.7'), false);
+  assert.equal(entry.poster, entry.key.replace('.mp4', '.poster.jpg'));
+  assert.ok(existsSync(join(root, MEDIA_DIR, entry.poster)));
+  assert.equal(entry.width, 320);
+  assert.equal(entry.height, 240);
+});
+
+test('uses the MP4 clip for a Twitter GIF', async () => {
+  const gif = note('twitter', [{ kind: 'gif', file: '200-BBBgif.jpg', alt: '' }]);
+  const photo = note('twitter', [{ kind: 'photo', file: '100-AAAphoto.png', alt: '' }]);
+  const root = site([gif, photo]);
+  const tools = fakeTools();
+  const result = await collectNotesMedia(root, { twitter, tools, log: silent });
+  assert.deepEqual(result, { added: 2, skipped: [] });
+  const clip = entryOf(root, gif.id);
+  assert.equal(clip.type, 'video/mp4');
+  assert.ok(clip.key.endsWith('.mp4'));
+  assert.equal(clip.poster, `${clip.key.slice(0, -4)}.poster.jpg`);
+  assert.ok(existsSync(join(root, MEDIA_DIR, clip.poster)));
+  const still = tools.calls.find((a) => a.includes('-frames:v'));
+  assert.deepEqual(still.slice(0, 4), ['-i', join(root, MEDIA_DIR, clip.key), '-frames:v', '1']);
+  const png = entryOf(root, photo.id);
+  assert.equal(png.type, 'image/png');
+  assert.equal(png.width, 4);
+  assert.equal(png.height, 3);
+});
+
+test('a Twitter folder may be the tweets_media folder itself; no ffmpeg means no still frame', async () => {
+  const gif = note('twitter', [{ kind: 'gif', file: '200-BBBgif.jpg', alt: '' }]);
+  const root = site([gif]);
+  const result = await collectNotesMedia(root, { twitter: join(twitter, 'data', 'tweets_media'), tools: {}, log: silent });
+  assert.equal(result.added, 1);
+  const clip = entryOf(root, gif.id);
+  assert.equal(clip.type, 'video/mp4');
+  assert.equal(clip.poster, undefined);
+  assert.equal(clip.width, undefined);
+  assert.equal(clip.height, undefined);
+});
+
+test('fetches a Bluesky photo with an injected fetch', async () => {
+  const photo = note('bluesky', [{ kind: 'photo', cid: 'bafy1', url: 'https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:x/bafy1', alt: '', file: '' }]);
+  const gif = note('bluesky', [{ kind: 'gif', cid: '', url: 'https://media.tenor.com/abc/x.gif?hh=1&ww=2', alt: '', file: '' }]);
+  const root = site([photo, gif]);
+  const fetch = fakeFetch((url) => (url.includes('tenor') ? image(GIF, 'image/gif') : image(JPEG, 'image/jpeg')));
+  const result = await collectNotesMedia(root, { fetch, tools: {}, log: silent });
+  assert.deepEqual(result, { added: 2, skipped: [] });
+  assert.equal(fetch.calls.length, 2);
+  for (const { init } of fetch.calls) {
+    assert.equal(init.redirect, 'manual');
+    assert.ok(init.signal instanceof AbortSignal);
+  }
+  const p = entryOf(root, photo.id);
+  assert.equal(p.type, 'image/jpeg');
+  assert.equal(stored(root, p.key).includes('GPSLatitude'), false);
+  const g = entryOf(root, gif.id);
+  assert.equal(g.type, 'image/gif');
+  assert.ok(g.key.endsWith('.gif'));
+  assert.deepEqual([g.width, g.height], [7, 5]);
+  assert.deepEqual(new Uint8Array(stored(root, g.key)), GIF, 'a GIF is stored as it came');
+});
+
+test('skips a missing file and keeps going', async () => {
+  const lost = note('mastodon', [{ kind: 'photo', file: 'media_attachments/nope.jpg', alt: '' }]);
+  const kept = note('mastodon', [{ kind: 'photo', file: PHOTO, alt: '' }]);
+  const tweet = note('twitter', [{ kind: 'photo', file: '100-AAAphoto.png', alt: '' }]);
+  const root = site([lost, kept, tweet]);
+  const lines = [];
+  const result = await collectNotesMedia(root, { mastodon, tools: {}, log: (l) => lines.push(l) });
+  assert.equal(result.added, 1);
+  assert.deepEqual(result.skipped.map((s) => s.id).sort(), [lost.id, tweet.id].sort());
+  assert.match(result.skipped.find((s) => s.id === lost.id).reason, /not found/);
+  assert.equal(result.skipped.find((s) => s.id === tweet.id).reason, 'no export folder given');
+  assert.equal(lines.length, 2, 'one line a skip');
+  assert.equal(entryOf(root, lost.id).key, undefined);
+  assert.match(entryOf(root, kept.id).key, KEY);
+});
+
+test('skips a Bluesky reply that is HTML, a redirect, or too big', async () => {
+  const BIG = 101 * 1024 * 1024;
+  const chunk = new Uint8Array(8 * 1024 * 1024);
+  const answers = {
+    html: () => new Response('<html></html>', { headers: { 'content-type': 'text/html' } }),
+    redirect: () => new Response(null, { status: 302, headers: { location: 'https://evil.example/x.jpg' } }),
+    missing: () => new Response('gone', { status: 404, headers: { 'content-type': 'text/plain' } }),
+    said: () => new Response(JPEG, { headers: { 'content-type': 'image/jpeg', 'content-length': String(BIG) } }),
+    streamed: () => {
+      let sent = 0;
+      const body = new ReadableStream({
+        pull(c) { if (sent >= BIG) c.close(); else { sent += chunk.length; c.enqueue(chunk); } },
+      });
+      return new Response(body, { headers: { 'content-type': 'image/jpeg' } });
+    },
+  };
+  const notes = Object.keys(answers).map((k) => note('bluesky', [{ kind: 'photo', url: `https://cdn.bsky.app/img/${k}`, alt: '', file: '' }]));
+  const http = note('bluesky', [{ kind: 'photo', url: 'http://cdn.bsky.app/img/plain', alt: '', file: '' }]);
+  const other = note('bluesky', [{ kind: 'photo', url: 'https://evil.example/img.jpg', alt: '', file: '' }]);
+  const root = site([...notes, http, other]);
+  const fetch = fakeFetch((url) => answers[url.split('/').pop()]());
+  const result = await collectNotesMedia(root, { fetch, tools: {}, log: silent });
+  assert.equal(result.added, 0);
+  assert.equal(result.skipped.length, 7);
+  const why = (n) => result.skipped.find((s) => s.id === n.id).reason;
+  assert.match(why(notes[0]), /not an image/);
+  assert.match(why(notes[1]), /redirect/);
+  assert.match(why(notes[2]), /404/);
+  assert.match(why(notes[3]), /too big/);
+  assert.match(why(notes[4]), /too big/);
+  assert.match(why(http), /https/);
+  assert.match(why(other), /not an allowed host/);
+  assert.equal(fetch.calls.length, 5, 'http and other hosts are never fetched');
+  assert.deepEqual(stagedFiles(root), []);
+  for (const n of readNotes(root)) assert.equal(n.media[0].key, undefined);
+});
+
+test('the Bluesky video needs ffmpeg', async () => {
+  const url = 'https://video.bsky.app/watch/did%3Aplc%3Ax/bafyv/playlist.m3u8';
+  const video = note('bluesky', [{ kind: 'video', cid: 'bafyv', url, alt: '', file: '' }]);
+  const root = site([video]);
+  const fetch = fakeFetch(() => { throw new Error('the video is not fetched'); });
+  const without = await collectNotesMedia(root, { fetch, tools: {}, log: silent });
+  assert.deepEqual(without, { added: 0, skipped: [{ id: video.id, reason: 'needs ffmpeg' }] });
+  const unavailable = await collectNotesMedia(root, { fetch, tools: { ffmpeg: async () => ({ code: null }) }, log: silent });
+  assert.deepEqual(unavailable.skipped, [{ id: video.id, reason: 'needs ffmpeg' }]);
+
+  const tools = fakeTools();
+  const result = await collectNotesMedia(root, { fetch, tools, log: silent });
+  assert.deepEqual(result, { added: 1, skipped: [] });
+  assert.deepEqual(tools.calls[0].slice(0, 4), ['-i', url, '-c', 'copy']);
+  assert.ok(tools.calls[0][4].endsWith('.mp4'));
+  const entry = entryOf(root, video.id);
+  assert.equal(entry.type, 'video/mp4');
+  assert.ok(entry.poster);
+  assert.equal(fetch.calls.length, 0);
+});
+
+test('a second run changes nothing', async () => {
+  const notes = [
+    note('mastodon', [{ kind: 'photo', file: PHOTO, alt: '' }]),
+    note('twitter', [{ kind: 'gif', file: '200-BBBgif.jpg', alt: '' }]),
+    note('mastodon', [{ kind: 'photo', file: 'media_attachments/nope.jpg', alt: '' }]),
+  ];
+  const root = site(notes);
+  const tools = fakeTools();
+  const first = await collectNotesMedia(root, { mastodon, twitter, tools, log: silent });
+  assert.equal(first.added, 2);
+  const files = [join(root, 'data', 'notes', '2023.json'), ...stagedFiles(root).map((f) => join(root, MEDIA_DIR, 'notes', f))];
+  assert.equal(files.length, 4, 'year file, photo, clip, still frame');
+  const past = new Date('2020-01-01T00:00:00Z');
+  for (const f of files) utimesSync(f, past, past);
+  tools.calls.length = 0;
+  const second = await collectNotesMedia(root, { mastodon, twitter, tools, log: silent });
+  assert.equal(second.added, 0);
+  assert.equal(second.skipped.length, 1);
+  for (const f of files) assert.equal(statSync(f).mtimeMs, past.getTime(), f);
+  assert.deepEqual(tools.calls, []);
+});
+
+test('the same photo in two notes is stored once', async () => {
+  const a = note('mastodon', [{ kind: 'photo', file: PHOTO, alt: 'one' }]);
+  const b = note('bluesky', [{ kind: 'photo', url: 'https://cdn.bsky.app/img/same', alt: 'two', file: '' }]);
+  const root = site([a, b]);
+  const fetch = fakeFetch(() => image(JPEG, 'image/jpeg'));
+  const result = await collectNotesMedia(root, { mastodon, fetch, tools: {}, log: silent });
+  assert.equal(result.added, 2);
+  assert.equal(entryOf(root, a.id).key, entryOf(root, b.id).key);
+  assert.equal(stagedFiles(root).length, 1);
+});
